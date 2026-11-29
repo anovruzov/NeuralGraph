@@ -329,6 +329,24 @@ pub enum Command {
         #[arg(long)]
         when: Option<String>,
     },
+    /// export memories, by section, as Markdown or JSON
+    Export {
+        #[command(flatten)]
+        common: Common,
+        /// comma-separated sections (identity, preference, relationship, fact, event, plan, task, opinion, other,
+        /// graph); default all
+        #[arg(long)]
+        sections: Option<String>,
+        /// md or json
+        #[arg(long, default_value = "md")]
+        format: String,
+        /// leave dates out of Markdown
+        #[arg(long)]
+        no_dates: bool,
+        /// write to this file instead of stdout
+        #[arg(long, short)]
+        out: Option<String>,
+    },
     /// run one maintenance pass
     Maintain {
         #[command(flatten)]
@@ -357,6 +375,7 @@ impl Command {
             | Command::Stats { common }
             | Command::Forget { common, .. }
             | Command::Remember { common, .. }
+            | Command::Export { common, .. }
             | Command::Maintain { common } => common,
         })
     }
@@ -956,6 +975,39 @@ async fn cmd_stats(common: &Common) -> Result<i32> {
     Ok(0)
 }
 
+async fn cmd_export(
+    common: &Common,
+    sections: Option<&str>,
+    format: &str,
+    dates: bool,
+    out: Option<&str>,
+) -> Result<i32> {
+    use crate::export::{export, parse_sections, ExportOptions, Format};
+    let Some(format) = Format::parse(format) else {
+        eprintln!("--format must be md or json");
+        return Ok(2);
+    };
+    let sections = match sections.map(parse_sections).transpose() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(2);
+        }
+    };
+    let cm = build(common)?;
+    let x = export(&cm.store, &ExportOptions { sections, format, dates }, &crate::models::now_iso())?;
+    cm.close().await;
+    match out {
+        Some(path) => {
+            std::fs::write(path, &x.content)?;
+            let total: usize = x.counts.values().sum();
+            println_flush(&format!("wrote {total} items to {path}"));
+        }
+        None => print!("{}", x.content),
+    }
+    Ok(0)
+}
+
 async fn cmd_forget(common: &Common, memory_id: &str, reason: &str) -> Result<i32> {
     let cm = build(common)?;
     let ok = cm.retract(memory_id, reason)?;
@@ -1034,6 +1086,9 @@ pub async fn run(cli: Cli) -> Result<i32> {
         Command::Forget { common, memory_id, reason } => cmd_forget(&common, &memory_id, &reason).await,
         Command::Remember { common, text, subject, kind, when } => {
             cmd_remember(&common, &text, &subject, &kind, when).await
+        }
+        Command::Export { common, sections, format, no_dates, out } => {
+            cmd_export(&common, sections.as_deref(), &format, !no_dates, out.as_deref()).await
         }
         Command::Maintain { common } => cmd_maintain(&common).await,
     }
