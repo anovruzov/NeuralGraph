@@ -355,8 +355,17 @@ async fn route(
     };
     match path {
         "/mcp" => return st.mcp.handle(method, headers, &body).await,
-        "/" | "/healthz" | "/api/status" | "/api/search" | "/api/context" | "/api/memories" | "/api/entities"
-        | "/api/graph" | "/graph" => {
+        "/"
+        | "/healthz"
+        | "/api/status"
+        | "/api/search"
+        | "/api/context"
+        | "/api/memories"
+        | "/api/entities"
+        | "/api/graph"
+        | "/graph"
+        | "/api/export"
+        | "/api/export/sections" => {
             if !get_like {
                 return not_allowed("GET,HEAD");
             }
@@ -509,6 +518,22 @@ async fn route(
                 };
                 let opts = GraphOptions { limit, chat_id: q_or_none("chat_id"), ..Default::default() };
                 json_resp(&graph_value(&cm.store, &opts)?, 200)
+            }
+            "/api/export/sections" => json_resp(&crate::export::available(&cm.store)?, 200),
+            "/api/export" => {
+                let Some(format) = crate::export::Format::parse(&q("format").unwrap_or_default()) else {
+                    return Ok(bad("format must be md or json", 400));
+                };
+                let sections = match q("sections") {
+                    None => None,
+                    Some(list) => match crate::export::parse_sections(&list) {
+                        Ok(v) => Some(v),
+                        Err(crate::error::MemoryError::Value(m)) => return Ok(bad(&m, 400)),
+                        Err(e) => return Err(e),
+                    },
+                };
+                let opts = crate::export::ExportOptions { sections, format, dates: q("dates").as_deref() != Some("0") };
+                json_resp(&crate::export::export(&cm.store, &opts, &crate::models::now_iso())?.to_value(), 200)
             }
             "/graph" => {
                 let mut r = response(200, Some("text/html; charset=utf-8"), GRAPH_HTML);
