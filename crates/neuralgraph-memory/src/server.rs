@@ -37,6 +37,7 @@
 //! POST /api/chats/relearn     {chat_id}: archive the chat's memories and learn it again with the current rules
 //! POST /api/cleanup           {all_minor?}: merge near-duplicates, archive minor memories nobody recalled
 //! POST /api/memories/restore  {memory_id}: bring an archived memory back
+//! POST /api/memories/restore-cleanup  {}: bring back every memory a cleanup archived
 //! POST /api/import/upload     files (application/x-neuralgraph-files): exports, notes, PDFs, images -> preview
 //! POST /api/import/claude-code  Claude Code sessions on this machine -> preview
 //! POST /api/import/text       {title?, text}: pasted text -> preview
@@ -379,6 +380,7 @@ async fn route(
         | "/api/cleanup"
         | "/api/chats/relearn"
         | "/api/memories/restore"
+        | "/api/memories/restore-cleanup"
         | "/api/update"
         | "/api/restart"
         | "/api/chat"
@@ -980,6 +982,16 @@ async fn control_route(
                 Err(e) => internal(e),
             }
         }
+        ("/api/memories/restore-cleanup", _) => match cm.store.restore_cleanup_archived() {
+            Ok(ids) => {
+                if !ids.is_empty() {
+                    let _ =
+                        cm.store.log_event("restore", None, Some(&json!({"restored": ids.len(), "from": "cleanup"})));
+                }
+                json_resp(&json!({"restored": ids.len(), "restored_ids": ids}), 200)
+            }
+            Err(e) => internal(e),
+        },
         ("/api/memories/restore", _) => {
             let Some(id) = s("memory_id") else { return bad("'memory_id' is required", 400) };
             match cm.store.restore_memory(&id) {

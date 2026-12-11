@@ -60,6 +60,16 @@ pub struct WorkerConfig {
     pub prune_audit_after_days: f64,
     /// memories re-embedded per maintenance run after an embedding-model change
     pub reembed_limit: i64,
+    /// once a day, archive minor memories nobody recalled for two weeks. Off by default: the pass ran unasked on
+    /// whatever the user had not opened for a while, which looked like lost memory. `NEURALGRAPH_AUTO_ARCHIVE=1`
+    /// turns it on; "Clean up now" in the web app works either way.
+    pub auto_archive_minor: bool,
+}
+
+/// `NEURALGRAPH_AUTO_ARCHIVE` is set to 1, true, yes or on.
+pub fn auto_archive_from_env() -> bool {
+    std::env::var("NEURALGRAPH_AUTO_ARCHIVE")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
 }
 
 impl Default for WorkerConfig {
@@ -83,6 +93,7 @@ impl Default for WorkerConfig {
             prune_done_after_days: 7.0,
             prune_audit_after_days: 30.0,
             reembed_limit: 50,
+            auto_archive_minor: auto_archive_from_env(),
         }
     }
 }
@@ -416,7 +427,11 @@ impl MemoryWorker {
     }
 
     /// Once a day (shared by every process on the database): archive minor memories nobody recalled for two weeks.
+    /// Only when [`WorkerConfig::auto_archive_minor`] is on.
     fn daily_cleanup(&self) -> Result<()> {
+        if !self.config.auto_archive_minor {
+            return Ok(());
+        }
         let now = utcnow().timestamp();
         let last: i64 = self.store.get_meta("last_cleanup_at")?.and_then(|v| v.parse().ok()).unwrap_or(0);
         if now - last < 86_400 {

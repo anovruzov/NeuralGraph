@@ -513,7 +513,7 @@ aside.side::after{content:"";position:absolute;left:0;right:0;bottom:0;height:30
   const memRow = x => `<div class="mem"><div class="t">${esc(x.text)}</div><div class="m"><span class="kind">${esc(x.kind)}</span><span>${esc(x.subject_name)}</span><span>${esc(ago(x.observed_at || x.event_time))}</span></div></div>`;
 
   // ---------- Memories: Browse · Ask · Add ----------
-  // memories rated below this are minor: hidden by default, archived by the cleanup when nobody recalls them
+  // memories rated below this are minor: hidden by default, archived by "Clean up now" when nobody recalls them
   const MINOR = 0.6;
   let MEMS = null, memKind = '', memQuery = '', showMinor = false, memView = 'active';
   async function renderMemories(tab, changed){
@@ -524,12 +524,20 @@ aside.side::after{content:"";position:absolute;left:0;right:0;bottom:0;height:30
     if (tab === 'browse') {
       b.innerHTML = `<div class="toolbar"><input class="field" id="mq" placeholder="Filter memories…" value="${esc(memQuery)}" aria-label="Filter memories">
           <nav class="seg" aria-label="Which memories"><a href="#" data-v="active" class="${memView==='active'?'on':''}">Current</a><a href="#" data-v="archived" class="${memView==='archived'?'on':''}">Archived</a></nav>
-          <button class="btn ghost" id="clean" title="Merge near-duplicates and archive minor memories nobody has recalled">Clean up now</button></div>
+          ${memView === 'archived'
+            ? '<button class="btn ghost" id="restore-all" title="Bring back every memory a cleanup archived">Restore all cleaned up</button>'
+            : '<button class="btn ghost" id="clean" title="Merge near-duplicates and archive minor memories nobody has recalled">Clean up now</button>'}</div>
         <div class="toolbar"><div class="chips" id="kinds"></div></div><div class="card list" id="mlist"><div class="empty"><span class="spinner"></span></div></div>
-        <div class="group-note">Cleanup also runs by itself once a day: minor memories nobody recalled for two weeks are archived. Archived memories can be restored.</div>`;
+        <div class="group-note">Cleanup runs only when you ask (or daily, if NEURALGRAPH_AUTO_ARCHIVE=1 is set). Archived memories are kept and can be restored, one at a time or all at once from Archived.</div>`;
       $('#mq').oninput = e => { memQuery = e.target.value; paintMems(); };
       b.querySelectorAll('[data-v]').forEach(a => a.onclick = ev => { ev.preventDefault(); memView = a.dataset.v; current = {}; render(); });
-      $('#clean').onclick = async () => {
+      if ($('#restore-all')) $('#restore-all').onclick = async () => {
+        if (!confirm('Restore every memory a cleanup archived? Memories replaced by a re-learn stay archived.')) return;
+        $('#restore-all').disabled = true; $('#restore-all').innerHTML = '<span class="spinner"></span>';
+        try { const d = await api('/api/memories/restore-cleanup', {}); toast(`Restored ${d.restored || 0} ${d.restored === 1 ? 'memory' : 'memories'}`); }
+        catch(e) { toast('Could not restore: ' + e.message); }
+        current = {}; render(); };
+      if ($('#clean')) $('#clean').onclick = async () => {
         if (!confirm('Clean up now? Near-duplicates are merged and minor memories nobody has recalled are archived. You can restore archived memories.')) return;
         $('#clean').disabled = true; $('#clean').innerHTML = '<span class="spinner"></span>';
         try { const d = await api('/api/cleanup', {all_minor: true}); toast(`Merged ${plural(d.merged || 0, 'duplicate')} · archived ${d.archived || 0} minor ${d.archived === 1 ? 'memory' : 'memories'}`); }

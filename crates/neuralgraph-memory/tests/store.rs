@@ -489,3 +489,37 @@ fn test_embed_scheme_change_drops_vectors_once() {
     assert_eq!(s.adopt_embed_scheme("nomic|prefix1", "nomic|plain").unwrap(), 0, "only once");
     assert_eq!(s.get_meta("embed_scheme").unwrap().as_deref(), Some("nomic|prefix1"));
 }
+
+#[test]
+fn test_restore_cleanup_archived_leaves_relearned_memories() {
+    let f = fixture();
+    let s = &f.store;
+    let mut cleaned = mem("Ali likes long walks.");
+    cleaned.importance = 0.5;
+    // archived before the cause was recorded: no `archived_by`, but it matches what the cleanup takes
+    let mut legacy = mem("Ali has a blue bike.");
+    legacy.importance = 0.5;
+    legacy.status = "archived".into();
+    let major = mem("Ali works on NeuralGraph.");
+    for m in [&cleaned, &legacy, &major] {
+        s.insert_memory(m, &[], &[]).unwrap();
+    }
+    assert_eq!(s.archive_minor(0.6, 0.0).unwrap(), [cleaned.memory_id.clone()]);
+    let tagged = s.get_memory(&cleaned.memory_id, false).unwrap().unwrap();
+    assert_eq!(tagged.metadata["archived_by"], "cleanup");
+
+    // a re-learn archives the chat's remaining memory; restoring the cleanup must not bring it back
+    s.relearn_chat("c1", 5).unwrap();
+    assert_eq!(s.get_memory(&major.memory_id, false).unwrap().unwrap().metadata["archived_by"], "relearn");
+
+    let mut restored = s.restore_cleanup_archived().unwrap();
+    restored.sort();
+    let mut want = vec![cleaned.memory_id.clone(), legacy.memory_id.clone()];
+    want.sort();
+    assert_eq!(restored, want);
+    let back = s.get_memory(&cleaned.memory_id, false).unwrap().unwrap();
+    assert_eq!(back.status, "active");
+    assert!(back.metadata.get("archived_by").is_none(), "the tag goes with the archive");
+    assert_eq!(s.get_memory(&major.memory_id, false).unwrap().unwrap().status, "archived");
+    assert!(s.restore_cleanup_archived().unwrap().is_empty(), "nothing twice");
+}

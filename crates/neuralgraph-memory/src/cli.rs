@@ -57,6 +57,7 @@ const ABOUT: &str = "Command line for the cross-chat memory system.
     neuralgraph-memory profile Ali
     neuralgraph-memory graph [ENTITY] [--depth 2] [--out graph.html]
     neuralgraph-memory stats
+    neuralgraph-memory restore-archived   # bring back memories a cleanup archived
     neuralgraph-memory pause     # free the models' RAM; `resume` turns them back on
     neuralgraph-memory forget mem_...
 
@@ -309,6 +310,11 @@ pub enum Command {
         #[command(flatten)]
         common: Common,
     },
+    /// bring back every memory a cleanup archived (memories replaced by a re-learn stay archived)
+    RestoreArchived {
+        #[command(flatten)]
+        common: Common,
+    },
     /// retract a memory
     Forget {
         #[command(flatten)]
@@ -373,6 +379,7 @@ impl Command {
             | Command::Pause { common }
             | Command::Resume { common }
             | Command::Stats { common }
+            | Command::RestoreArchived { common }
             | Command::Forget { common, .. }
             | Command::Remember { common, .. }
             | Command::Export { common, .. }
@@ -1025,6 +1032,21 @@ async fn cmd_remember(common: &Common, text: &str, subject: &str, kind: &str, wh
     Ok(0)
 }
 
+async fn cmd_restore_archived(common: &Common) -> Result<i32> {
+    let cm = build(common)?;
+    let ids = cm.store.restore_cleanup_archived()?;
+    if !ids.is_empty() {
+        cm.store.log_event("restore", None, Some(&serde_json::json!({"restored": ids.len(), "from": "cleanup"})))?;
+    }
+    println_flush(&format!(
+        "restored {} {} that a cleanup had archived",
+        ids.len(),
+        if ids.len() == 1 { "memory" } else { "memories" }
+    ));
+    cm.close().await;
+    Ok(0)
+}
+
 async fn cmd_maintain(common: &Common) -> Result<i32> {
     let cm = build(common)?;
     let report = cm.maintain().await?;
@@ -1083,6 +1105,7 @@ pub async fn run(cli: Cli) -> Result<i32> {
             Ok(if steps.iter().all(|st| st.ok) { 0 } else { 1 })
         }
         Command::Stats { common } => cmd_stats(&common).await,
+        Command::RestoreArchived { common } => cmd_restore_archived(&common).await,
         Command::Forget { common, memory_id, reason } => cmd_forget(&common, &memory_id, &reason).await,
         Command::Remember { common, text, subject, kind, when } => {
             cmd_remember(&common, &text, &subject, &kind, when).await

@@ -506,6 +506,10 @@ async fn test_control_panel_pause_resume_and_settings() {
     let (_, _, body) =
         send(&app, "POST", "/api/memories/restore", &json_h, Some(json!({"memory_id": first}).to_string())).await;
     assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["restored"], true);
+    // "Restore all cleaned up" leaves what the re-learn archived
+    let (code, _, body) = send(&app, "POST", "/api/memories/restore-cleanup", &json_h, Some("{}".into())).await;
+    assert_eq!(code, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body).unwrap()["restored"], 0, "{body}");
 }
 
 #[tokio::test]

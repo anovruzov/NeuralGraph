@@ -317,3 +317,28 @@ async fn test_periodic_maintenance_job_is_enqueued_once_per_bucket() {
     assert_eq!(cm.store.job_counts().unwrap().get("dead").copied().unwrap_or(0), 0);
     cm.close().await;
 }
+
+/// The daily archive pass is opt-in: left on by default it archived, unasked, every minor memory a user had not
+/// recalled for two weeks, which looked like the memory had been lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_daily_archive_only_when_turned_on() {
+    for on in [false, true] {
+        let fx = Fx::new();
+        let old = {
+            let store = ChatMemoryStore::open(&fx.db()).unwrap();
+            let mut m =
+                make_memory("Ali has a blue bike.", "ali", "c1", "2026-01-01T00:00:00+00:00", None, "fact", 0.5);
+            m.created_at = "2020-01-01T00:00:00+00:00".into();
+            store.insert_memory(&m, &[], &[]).unwrap();
+            store.close();
+            m.memory_id
+        };
+        let cm = fx.make(Arc::new(scripted_fake_llm()), |c| c.worker.auto_archive_minor = on);
+        assert_eq!(cm.config.worker.auto_archive_minor, on);
+        cm.start().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await; // several sweeps
+        let status = cm.store.get_memory(&old, false).unwrap().unwrap().status;
+        cm.close().await;
+        assert_eq!(status, if on { "archived" } else { "active" }, "auto_archive_minor = {on}");
+    }
+}

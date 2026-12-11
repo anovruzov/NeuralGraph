@@ -581,6 +581,10 @@ pub const CODING_BATCH: i64 = 20;
 /// recalled them for [`ARCHIVE_MINOR_AFTER_DAYS`].
 pub const MINOR_IMPORTANCE: f64 = 0.6;
 pub const ARCHIVE_MINOR_AFTER_DAYS: f64 = 14.0;
+/// `metadata.archived_by` of a memory archived by a cleanup (manual or the opt-in daily pass).
+pub const ARCHIVED_BY_CLEANUP: &str = "cleanup";
+/// `metadata.archived_by` of a memory archived because its chat was learned again.
+pub const ARCHIVED_BY_RELEARN: &str = "relearn";
 
 /// Coding sessions and imported history: read in big batches, and only what the user themself said becomes a memory
 /// (the assistant's turns are context). Its long answers are status reports and explanations, not facts about the
@@ -855,7 +859,7 @@ impl ChatMemoryStore {
             let ids: Vec<String> =
                 st.query_map(params![min_importance, cutoff], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             for id in &ids {
-                Self::archive_sync(c, id, &now)?;
+                Self::archive_sync(c, id, &now, ARCHIVED_BY_CLEANUP)?;
             }
             Ok(ids)
         })?;
@@ -865,10 +869,14 @@ impl ChatMemoryStore {
         Ok(out)
     }
 
-    fn archive_sync(c: &Connection, memory_id: &str, now: &str) -> Result<()> {
+    /// Archive one memory, recording in its metadata what archived it (`$.archived_by`), so that the memories a
+    /// cleanup took can be brought back together without also restoring the ones a re-learn replaced.
+    fn archive_sync(c: &Connection, memory_id: &str, now: &str, by: &str) -> Result<()> {
         c.execute(
-            "UPDATE memories SET status='archived', updated_at=? WHERE memory_id=? AND status='active'",
-            params![now, memory_id],
+            "UPDATE memories SET status='archived', updated_at=?,
+                    metadata=json_set(COALESCE(NULLIF(metadata, ''), '{}'), '$.archived_by', ?)
+               WHERE memory_id=? AND status='active'",
+            params![now, by, memory_id],
         )?;
         // a relation only this memory grounded goes with it, as on supersede
         c.execute(
@@ -881,21 +889,53 @@ impl ChatMemoryStore {
     /// Bring an archived memory back. Returns false when it was not archived.
     pub fn restore_memory(&self, memory_id: &str) -> Result<bool> {
         let now = now_iso();
-        let n = self.tx(|c| {
-            let n = c.execute(
-                "UPDATE memories SET status='active', updated_at=? WHERE memory_id=? AND status='archived'",
-                params![now, memory_id],
-            )?;
-            if n > 0 {
-                c.execute(
-                    "UPDATE relations SET status='active', updated_at=? WHERE memory_id=? AND status='superseded'",
-                    params![now, memory_id],
-                )?;
-            }
-            Ok(n)
-        })?;
+        let n = self.tx(|c| Self::restore_sync(c, memory_id, &now))?;
         self.bump();
         Ok(n > 0)
+    }
+
+    fn restore_sync(c: &Connection, memory_id: &str, now: &str) -> Result<usize> {
+        let n = c.execute(
+            "UPDATE memories SET status='active', updated_at=?,
+                    metadata=json_remove(COALESCE(NULLIF(metadata, ''), '{}'), '$.archived_by')
+               WHERE memory_id=? AND status='archived'",
+            params![now, memory_id],
+        )?;
+        if n > 0 {
+            c.execute(
+                "UPDATE relations SET status='active', updated_at=? WHERE memory_id=? AND status='superseded'",
+                params![now, memory_id],
+            )?;
+        }
+        Ok(n)
+    }
+
+    /// Bring back every memory a cleanup archived; returns their ids. Memories archived by a re-learn stay archived
+    /// (the chat was extracted again, so restoring them would duplicate it). Memories archived before the cause was
+    /// recorded count as the cleanup's when they match what the cleanup takes: rated below [`MINOR_IMPORTANCE`] and
+    /// never recalled.
+    pub fn restore_cleanup_archived(&self) -> Result<Vec<String>> {
+        let now = now_iso();
+        let out = self.tx(|c| {
+            let mut st = c.prepare(
+                "SELECT memory_id FROM memories WHERE status='archived' AND (
+                     json_extract(COALESCE(NULLIF(metadata, ''), '{}'), '$.archived_by') = ?
+                     OR (json_extract(COALESCE(NULLIF(metadata, ''), '{}'), '$.archived_by') IS NULL
+                         AND importance < ? AND access_count = 0))
+                   ORDER BY created_at",
+            )?;
+            let ids: Vec<String> = st
+                .query_map(params![ARCHIVED_BY_CLEANUP, MINOR_IMPORTANCE], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            for id in &ids {
+                Self::restore_sync(c, id, &now)?;
+            }
+            Ok(ids)
+        })?;
+        if !out.is_empty() {
+            self.bump();
+        }
+        Ok(out)
     }
 
     /// Learn a chat again from its messages (e.g. after the extraction rules changed): its active memories are
@@ -906,7 +946,7 @@ impl ChatMemoryStore {
             let mut st = c.prepare("SELECT memory_id FROM memories WHERE chat_id=? AND status='active'")?;
             let mems: Vec<String> = st.query_map([chat_id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
             for id in &mems {
-                Self::archive_sync(c, id, &now)?;
+                Self::archive_sync(c, id, &now, ARCHIVED_BY_RELEARN)?;
             }
             // finished jobs hold the dedupe keys; queued/leased ones are already on their way
             c.execute(
